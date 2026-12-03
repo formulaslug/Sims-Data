@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+clean/
+yaw_rate_validation.png
