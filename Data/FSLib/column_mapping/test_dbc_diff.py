@@ -159,8 +159,21 @@ def test_never_overwrites():
         raise AssertionError("draft() overwrote an existing file without force")
 
 
+def test_never_overwrites_schema_additions():
+    '''an existing global_schema additions file is kept unless --force, even under a new draft name'''
+    d, _, _ = _run(from_car="FS-9", to_car="FS-8")
+    try:
+        draft("FS-9", [d / "old.dbc"], "FS-8", [d / "new.dbc"], out=d / "draft_v2.json5")
+    except SystemExit as e:
+        assert "additions" in str(e)
+    else:
+        raise AssertionError("draft() overwrote the schema additions file without force")
+    assert not (d / "draft_v2.json5").exists()
+
+
 CHECKS = [test_match_kinds, test_units, test_sensor_count_mismatch_stays_legacy, test_unmatched_filler_and_added,
-          test_draft_loads_and_covers_every_signal, test_newer_car_writes_schema_additions, test_never_overwrites]
+          test_draft_loads_and_covers_every_signal, test_newer_car_writes_schema_additions, test_never_overwrites,
+          test_never_overwrites_schema_additions]
 
 
 def main() -> int:

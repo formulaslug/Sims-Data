@@ -34,7 +34,8 @@ import pyarrow.parquet as pq
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3] # formula-slug/
 
-CARS = {"fs2": "FS-2", "fs3": "FS-3", "fs4": "FS-4"} # Short car name used in output file names -> that car's folder inside fs-data
+## Short car name used in output file names -> that car's folder inside fs-data
+CARS = {"fs2": "FS-2", "fs3": "FS-3", "fs4": "FS-4"}
 
 ## Which DBC files define each car's signals, relative to formula-slug
 DBCS = {
@@ -91,7 +92,8 @@ def scan(car_dir: Path):
         [(file path, error)] for files that couldn't be read. These are reported instead of
         stopping the whole run.
     '''
-    files = sorted(p for p in car_dir.rglob("*") if p.suffix in {".pq", ".parquet"} and p.is_file()) # Every .pq / .parquet under the folder, including subfolders, in path order
+    ## Every .pq / .parquet under the folder, including subfolders, in path order
+    files = sorted(p for p in car_dir.rglob("*") if p.suffix in {".pq", ".parquet"} and p.is_file())
     per_file, errors = {}, []
     for p in files:
         try:
@@ -156,7 +158,8 @@ def write_inventory(car: str, per_file: dict, base: Path, sigs: dict, out_dir: P
     for p, schema in per_file.items():
         eras[frozenset(schema)].append(p)
     ordered = sorted(eras.items(), key=lambda kv: min(rel(p) for p in kv[1]))
-    all_cols = set().union(*eras) if eras else set() # Every column seen in any of this car's files, used to list what each era is missing
+    ## Every column seen in any of this car's files, used to list what each era is missing
+    all_cols = set().union(*eras) if eras else set()
 
     ## <car>_eras.csv: one row per group
         # missing_vs_union lists the columns the group lacks, or just a count if there are over 40

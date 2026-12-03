@@ -301,7 +301,7 @@ def _load_transition(path: Path, schema_columns: set[str], filler: list[re.Patte
 
     for rule in raw.get("rules", []):
         for item in _expand(rule, ("from", "to")):
-            value = {k: item[k] for k in ("to", "scale", "offset", "global") if k in item}
+            value = {k: item[k] for k in ("to", "scale", "offset", "global", "by_value") if k in item}
             t._put(item["from"], _rename_resolution(value, "rules", schema_columns))
 
     for key, entry in raw.get("removed", {}).items():
@@ -406,7 +406,8 @@ def load_mappings(directory: str | Path = HERE) -> MappingSet:
     for path in sorted(directory.glob(TRANSITION_GLOB)):
         t = _load_transition(path, columns, filler)
         if t.from_car in transitions:
-            raise MappingError(f"Two transition files start at {t.from_car}: {transitions[t.from_car].path.name}, {path.name}.")
+            first = transitions[t.from_car].path.name
+            raise MappingError(f"Two transition files start at {t.from_car}: {first}, {path.name}.")
         transitions[t.from_car] = t
 
     ms = MappingSet(
@@ -471,7 +472,7 @@ def detect_car(columns, mappings: MappingSet | None = None) -> str:
     no car has enough unique columns or two cars are too close to call.
     '''
     scores = score_car(columns, mappings)
-    (best, n1), (_, n2) = list(scores.items())[:2]
+    (best, n1), (_, n2) = (list(scores.items()) + [("", 0)])[:2]  # runner-up is 0 with only one car
     if n1 < DETECT_MIN_HITS or n2 * DETECT_MIN_RATIO > n1:
         shown = ", ".join(f"{c}: {n}" for c, n in scores.items())
         raise CarDetectionError(f"Cannot tell which car these columns are from ({shown} car-specific "

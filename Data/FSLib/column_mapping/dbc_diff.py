@@ -132,14 +132,17 @@ def _pin(path: Path) -> dict:
     except ValueError:
         rel = str(path)
     pin = {"path": rel, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-    r = subprocess.run(["git", "-C", str(path.parent), "log", "-1", "--format=%H %cs", "--", path.name],
-                       capture_output=True, text=True)
-    if r.returncode == 0 and r.stdout.strip():
-        pin["commit"], pin["commit_date"] = r.stdout.split()
-        dirty = subprocess.run(["git", "-C", str(path.parent), "status", "--porcelain", "--", path.name],
-                               capture_output=True, text=True).stdout.strip()
-        if dirty:
-            print(f"warning: {rel} has uncommitted changes; the pinned commit does not match the file.", file=sys.stderr)
+    git = ["git", "-C", str(path.parent)]
+    try:
+        r = subprocess.run([*git, "log", "-1", "--format=%H %cs", "--", path.name], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            pin["commit"], pin["commit_date"] = r.stdout.split()
+            dirty = subprocess.run([*git, "status", "--porcelain", "--", path.name],
+                                   capture_output=True, text=True).stdout.strip()
+            if dirty:
+                print(f"warning: {rel} has uncommitted changes; the pinned commit does not match the file.", file=sys.stderr)
+    except FileNotFoundError:
+        pass  # git not installed: pin by sha256 only
     return pin
 
 
@@ -231,7 +234,8 @@ def _check_units(m: Match) -> None:
     factor = _unit_scale(su, du) if su and du else None
     if factor is not None and factor != 1.0:
         m.scale = factor
-        m.notes.append(f"REVIEW: DBC unit {su} -> {du}, converted x{factor:g}. Check the logged values agree with the DBC unit.")
+        m.notes.append(f"REVIEW: DBC unit {su} -> {du}, converted x{factor:g}. "
+                       "Check the logged values agree with the DBC unit.")
     else:
         m.notes.append(f"REVIEW: DBC unit {su or 'none'} -> {du or 'none'}, no transform written.")
 
@@ -272,13 +276,18 @@ def match_signals(src: list[Signal], dst: list[Signal]) -> list[Match]:
             if sc >= CANDIDATE_MIN:
                 pairs.append((sc, i, d))
     pairs.sort(key=lambda p: -p[0])
-    scored: dict[int, tuple[float, Signal]] = {}
-    taken_dst: set[str] = set()
-    for sc, i, d in pairs:
-        if i in scored or d.name in taken_dst:
-            continue
-        scored[i] = (sc, d)
-        taken_dst.add(d.name)
+
+    def best_pairs() -> dict[int, tuple[float, Signal]]:
+        '''Greedy best-first pairing of the "from" signals still unmatched to "to" signals still free.'''
+        out, taken = {}, set()
+        for sc, i, d in pairs:
+            if i in found or i in out or d.name in used or d.name in taken:
+                continue
+            out[i] = (sc, d)
+            taken.add(d.name)
+        return out
+
+    scored = best_pairs()
 
     ## Word swaps, learned from every likely pair with the same numbers and the same number of
     ## words (e.g. 30 x ACC_SEG{i}_VOLTS_CELL{j} -> BATT_MOD{i}_VOLTS_CELL{j} teaches ACC -> BATT and
@@ -301,9 +310,8 @@ def match_signals(src: list[Signal], dst: list[Signal]) -> list[Match]:
             changed = sorted({f"{_stem(a)} -> {_stem(b)}" for a, b in zip(_tokens(s.name), _tokens(hits[0].name)) if a != b})
             take(i, Match(s, hits[0], "substitution", notes=[", ".join(changed)]))
 
-    for i, (sc, d) in sorted(scored.items()):
-        if i in found or d.name in used:
-            continue
+    ## Pair again: a swap may have taken a "to" signal another "from" signal was scored against.
+    for i, (sc, d) in sorted(best_pairs().items()):
         if sc >= RENAME_MIN and _numbers(src[i].name) == _numbers(d.name):
             take(i, Match(src[i], d, "similar", sc, [f"REVIEW: similar name ({sc:.2f})"]))
         else:
@@ -367,7 +375,7 @@ def render_draft(from_car: str, to_car: str, from_pins: list[dict], to_pins: lis
         key = keys[(m.src.message, m.src.name)]
         msg = m.src.message
         note = "; ".join(m.notes)
-        if m.how == "exact" and m.scale is None:
+        if m.how == "exact" and m.scale is None and key == m.dst.name:  # a MESSAGE.SIGNAL key needs a rename
             groups["unchanged"][msg].append(_q(key))
             reached.add(m.dst.name)
         elif m.how in ("exact", "case", "substitution", "similar"):
@@ -376,10 +384,13 @@ def render_draft(from_car: str, to_car: str, from_pins: list[dict], to_pins: lis
             reached.add(m.dst.name)
         else:
             if m.how == "candidate":
-                why = note or f"REVIEW: possible match ({m.score:.2f}). Promote to renames if it is the same signal and unit."
+                why = note or (f"REVIEW: possible match ({m.score:.2f}). "
+                               "Promote to renames if it is the same signal and unit.")
                 body = f"candidate: {_q(m.dst.name)}, reason: {_q(why)}"
             elif newer:
-                body = f"reason: {_q(f'TODO: new in {from_car}. To make it global, append it to global_schema.json5 and move it to unchanged.')}"
+                why = (f"TODO: new in {from_car}. To make it global, append it to global_schema.json5 "
+                       "and move it to unchanged.")
+                body = f"reason: {_q(why)}"
             else:
                 body = f"reason: {_q('TODO')}"
             groups["removed"][msg].append(f"{_q(key)}: {{{body}}},")
@@ -402,7 +413,7 @@ def render_draft(from_car: str, to_car: str, from_pins: list[dict], to_pins: lis
         return lines
 
     n = Counter(m.how for m in matches)
-    review = sum(1 for m in matches if any("REVIEW" in x for x in m.notes) or m.how == "candidate")
+    review = _review_count(matches)
     todo = n["none"]
     out = [
         f"// {from_car} -> {to_car} column mapping. DRAFT written by dbc_diff.py on {today} (issue #80).",
@@ -411,7 +422,8 @@ def render_draft(from_car: str, to_car: str, from_pins: list[dict], to_pins: lis
         "//   * add `rules`, `removed_rules` or `removed_messages` where a pattern is clearer than the flat list;",
         "//   * confirm units on real logs: a DBC unit can disagree with what was logged (see FS-3 GLV voltage).",
         "// Entry formats are described in the header of fs2_to_fs3.json5.",
-        f"// Matched: {n['exact']} exact, {n['case']} case only, {n['substitution']} by word swaps, {n['similar']} similar names.",
+        f"// Matched: {n['exact']} exact, {n['case']} case only, {n['substitution']} by word swaps, "
+        f"{n['similar']} similar names.",
         f"// To check: {review} REVIEW, {todo} with no match.",
         "{",
         "  format_version: 1,",
@@ -436,6 +448,11 @@ def render_draft(from_car: str, to_car: str, from_pins: list[dict], to_pins: lis
         "",
     ]
     return "\n".join(out)
+
+
+def _review_count(matches: list[Match]) -> int:
+    '''Entries a person has to check: candidates and anything with a REVIEW note.'''
+    return sum(1 for m in matches if m.how == "candidate" or any("REVIEW" in x for x in m.notes))
 
 
 def _pin_line(p: dict) -> str:
@@ -480,16 +497,17 @@ def draft(from_car: str, from_paths: list[Path], to_car: str | None = None, to_p
 
     today = today or dt.date.today().isoformat()
     out = out or DRAFT_DIR / f"{short_car(from_car)}_to_{short_car(to_car)}.json5"
-    if out.exists() and not force:
-        raise SystemExit(f"{out} exists; pass --force to overwrite it.")
+    additions = out.with_name(f"{short_car(from_car)}_global_schema_additions.json5")
+    for path in (out, additions) if newer else (out,):
+        if path.exists() and not force:
+            raise SystemExit(f"{path} exists; pass --force to overwrite it.")
     out.parent.mkdir(parents=True, exist_ok=True)
     text = render_draft(from_car, to_car, [_pin(p) for p in from_paths], [_pin(p) for p in to_paths],
                         matches, dst, newer, today)
     json5.loads(text)  # never write a draft the loader could not parse
     out.write_text(text)
     if newer:
-        out.with_name(f"{short_car(from_car)}_global_schema_additions.json5").write_text(
-            render_schema_additions(from_car, matches))
+        additions.write_text(render_schema_additions(from_car, matches))
     return out, matches
 
 
@@ -498,14 +516,15 @@ def main(argv=None) -> None:
     ap.add_argument("--from-car", required=True, help="car the logs come from, e.g. FS-5")
     ap.add_argument("--from", dest="from_paths", nargs="+", required=True, type=Path, help="that car's DBC file(s)")
     ap.add_argument("--to-car", help="next car in the chain (default: the global car)")
-    ap.add_argument("--to", dest="to_paths", nargs="+", type=Path, help="that car's DBC file(s) (default: the global schema's DBC)")
+    ap.add_argument("--to", dest="to_paths", nargs="+", type=Path,
+                    help="that car's DBC file(s) (default: the global schema's DBC)")
     ap.add_argument("--out", type=Path, help="draft path (default: column_mapping/drafts/fsX_to_fsY.json5)")
     ap.add_argument("--force", action="store_true", help="overwrite an existing draft")
     args = ap.parse_args(argv)
 
     out, matches = draft(args.from_car, args.from_paths, args.to_car, args.to_paths, args.out, args.force)
     n = Counter(m.how for m in matches)
-    review = sum(1 for m in matches if any("REVIEW" in x for x in m.notes) or m.how == "candidate")
+    review = _review_count(matches)
     print(f"wrote {out}")
     print(f"  {len(matches)} signals: {n['exact']} exact, {n['case']} case only, {n['substitution']} word swaps, "
           f"{n['similar']} similar, {n['candidate']} candidates, {n['none']} unmatched")
