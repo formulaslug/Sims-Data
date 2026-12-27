@@ -28,7 +28,7 @@ cols = [f"ACC_SEG{x}_TEMPS_CELL0" for x in range(5)]
 
 ambientTemp = 32
 df = df.with_columns(simpleTimeCol(df))[6788:]
-df = df.with_columns((pl.col("Time") - df["Time"][ambientTemp]).alias("Time"))
+df = df.with_columns((pl.col("Time") - df["Time"][0]).alias("Time"))
 real = df.select(cols).to_numpy()
 #constants
 
